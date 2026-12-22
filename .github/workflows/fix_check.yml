@@ -1,0 +1,68 @@
+# Fork-only. Never include in an upstream pull request.
+name: Fix check (fork only)
+on:
+  push:
+    branches: [fix-check]
+permissions:
+  contents: read
+jobs:
+  test:
+    name: ${{ matrix.os }} py${{ matrix.py }} ${{ matrix.part }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest]
+        py: ['3.11', '3.12', '3.13', '3.14']
+        part: [a, b, rest]
+        include:
+          - {os: windows-latest, py: '3.11', part: env}
+          - {os: windows-latest, py: '3.12', part: env}
+          - {os: windows-latest, py: '3.13', part: env}
+          - {os: windows-latest, py: '3.14', part: env}
+    steps:
+      - uses: actions/checkout@v6
+        with: {persist-credentials: false}
+      - uses: actions/setup-python@v6
+        with: {python-version: '${{ matrix.py }}'}
+      - uses: astral-sh/setup-uv@v7
+        with: {enable-cache: true}
+      - run: uv sync --extra test
+      - name: Tests
+        shell: bash
+        run: |
+          set -o pipefail
+          U=tests/unittests
+          A="$U/tools $U/integrations $U/labs $U/telemetry"
+          B="$U/plugins $U/models $U/cli $U/evaluation"
+          case "${{ matrix.part }}" in
+            a) T="$A" ;;
+            b) T="$B" ;;
+            rest) T="$U"; for d in $A $B; do T="$T --ignore=$d"; done ;;
+            env) T="$U/environment" ;;
+          esac
+          uv run pytest $T -n auto -q -rf --tb=short 2>&1 | tee pytest.log
+      - name: Summary
+        if: always()
+        shell: bash
+        run: |
+          grep -E '^(FAILED|ERROR) ' pytest.log | cut -c1-250 | head -40 | paste -sd'~' | sed -e 's/%/%25/g' -e 's/~/%0A/g' -e 's/^/::error title=fails::/'
+          tail -1 pytest.log | sed 's/^/::notice title=${{ matrix.os }} ${{ matrix.py }} ${{ matrix.part }}::/'
+  lint:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v6
+        with: {persist-credentials: false}
+      - uses: astral-sh/setup-uv@v7
+      - shell: bash
+        run: |
+          go install github.com/google/addlicense@latest && export PATH="$PATH:$(go env GOPATH)/bin"
+          uvx pre-commit run --files src/google/adk/environment/_local_environment.py tests/unittests/environment/test_local_environment.py 2>&1 | tee p.log
+          grep -q Failed p.log && { grep Failed p.log | paste -sd' ' | sed 's/^/::error::/'; exit 1; } || echo "::notice title=pre-commit::no failures"
+      - run: uv venv --python 3.11 && uv sync --all-extras
+      - shell: bash
+        run: |
+          uv run mypy src/google/adk/environment/_local_environment.py > m.log 2>&1 || true
+          tail -1 m.log
+          grep -E "_local_environment" m.log && exit 1 || echo "::notice title=mypy::no errors in _local_environment.py"
