@@ -1,0 +1,47 @@
+# Fork-only. Never include in an upstream pull request.
+name: Windows unit tests (fork only)
+on:
+  push:
+    branches: [windows-ci]
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  test:
+    name: ${{ matrix.shard.name }}
+    runs-on: windows-latest
+    timeout-minutes: 25
+    strategy:
+      fail-fast: false
+      matrix:
+        shard:
+          - {name: tools, paths: tests/unittests/tools}
+          - {name: integrations, paths: tests/unittests/integrations tests/unittests/labs}
+          - {name: plugins-models, paths: tests/unittests/plugins tests/unittests/models}
+          - {name: cli, paths: tests/unittests/cli tests/unittests/scripts}
+          - {name: eval-workflow, paths: tests/unittests/evaluation tests/unittests/workflow}
+          - {name: flows-a2a-agents, paths: tests/unittests/flows tests/unittests/a2a tests/unittests/agents}
+          - {name: core, paths: tests/unittests/utils tests/unittests/telemetry tests/unittests/sessions tests/unittests/auth tests/unittests/live tests/unittests/events tests/unittests/code_executors tests/unittests/memory tests/unittests/artifacts tests/unittests/apps tests/unittests/skills tests/unittests/runners tests/unittests/streaming tests/unittests/features tests/unittests/examples tests/unittests/environment tests/unittests/planners tests/unittests/platform}
+          - {name: top-level, paths: tests/unittests --ignore-glob=tests/unittests/*/*}
+    steps:
+      - uses: actions/checkout@v6
+        with: {persist-credentials: false}
+      - uses: actions/setup-python@v6
+        with: {python-version: '3.12'}
+      - uses: astral-sh/setup-uv@v7
+        with: {enable-cache: true}
+      - run: uv sync --extra test
+      - name: Run tests
+        shell: bash
+        run: |
+          set -o pipefail
+          uv run pytest ${{ matrix.shard.paths }} -n auto -q -ra --tb=short 2>&1 | tee pytest.log
+      - name: Annotate failures
+        if: failure()
+        shell: bash
+        run: |
+          grep -E '^(FAILED|ERROR) ' pytest.log | cut -c1-300 | head -60 | paste -sd'~' | sed -e 's/%/%25/g' -e 's/~/%0A/g' -e 's/^/::error title=${{ matrix.shard.name }}::/'
+          tail -1 pytest.log | sed 's/^/::notice title=${{ matrix.shard.name }}::/'
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with: {name: "log-${{ matrix.shard.name }}", path: pytest.log}
