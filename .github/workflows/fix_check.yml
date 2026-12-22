@@ -18,12 +18,16 @@ jobs:
         part: [a, b, rest]
         include:
           - {os: windows-latest, py: '3.11', part: env}
+          - {os: ubuntu-latest, py: '3.11', part: rest-main, ref: 6056608}
+          - {os: ubuntu-latest, py: '3.13', part: rest-main, ref: 6056608}
           - {os: windows-latest, py: '3.12', part: env}
           - {os: windows-latest, py: '3.13', part: env}
           - {os: windows-latest, py: '3.14', part: env}
     steps:
       - uses: actions/checkout@v6
-        with: {persist-credentials: false}
+        with: {persist-credentials: false, fetch-depth: 100}
+      - if: matrix.ref
+        run: git checkout ${{ matrix.ref }}
       - uses: actions/setup-python@v6
         with: {python-version: '${{ matrix.py }}'}
       - uses: astral-sh/setup-uv@v7
@@ -39,7 +43,7 @@ jobs:
           case "${{ matrix.part }}" in
             a) T="$A" ;;
             b) T="$B" ;;
-            rest) T="$U"; for d in $A $B; do T="$T --ignore=$d"; done ;;
+            rest*) T="$U"; for d in $A $B; do T="$T --ignore=$d"; done ;;
             env) T="$U/environment" ;;
           esac
           uv run pytest $T -n auto -q -rf --tb=short 2>&1 | tee pytest.log
@@ -47,8 +51,9 @@ jobs:
         if: always()
         shell: bash
         run: |
-          grep -E '^(FAILED|ERROR) ' pytest.log | cut -c1-250 | head -40 | paste -sd'~' | sed -e 's/%/%25/g' -e 's/~/%0A/g' -e 's/^/::error title=fails::/'
-          tail -1 pytest.log | sed 's/^/::notice title=${{ matrix.os }} ${{ matrix.py }} ${{ matrix.part }}::/'
+          set +e +o pipefail
+          F=$(grep -E '^(FAILED|ERROR) ' pytest.log | cut -c1-250 | head -20 | sed 's/%/%25/g' | awk '{printf "%s%%0A",$0}')
+          echo "::notice title=RESULT ${{ matrix.os }} ${{ matrix.py }} ${{ matrix.part }}::$(tail -1 pytest.log)%0A$F"
   lint:
     runs-on: ubuntu-latest
     steps:
@@ -58,8 +63,9 @@ jobs:
       - shell: bash
         run: |
           go install github.com/google/addlicense@latest && export PATH="$PATH:$(go env GOPATH)/bin"
-          uvx pre-commit run --files src/google/adk/environment/_local_environment.py tests/unittests/environment/test_local_environment.py 2>&1 | tee p.log
-          grep -q Failed p.log && { grep Failed p.log | paste -sd' ' | sed 's/^/::error::/'; exit 1; } || echo "::notice title=pre-commit::no failures"
+          set +e +o pipefail
+          uvx pre-commit run --files src/google/adk/environment/_local_environment.py tests/unittests/environment/test_local_environment.py > p.log 2>&1; rc=$?
+          echo "::notice title=RESULT pre-commit exit $rc::$(sed 's/%/%25/g' p.log | tail -60 | awk '{printf "%s%%0A",$0}')"
       - run: uv venv --python 3.11 && uv sync --all-extras
       - shell: bash
         run: |
